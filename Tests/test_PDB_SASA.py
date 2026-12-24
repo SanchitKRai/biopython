@@ -12,8 +12,15 @@ import pathlib
 import unittest
 import warnings
 
+import numpy as np
+
 from Bio.PDB import PDBParser
+from Bio.PDB.Atom import Atom
+from Bio.PDB.Chain import Chain
+from Bio.PDB.Model import Model
+from Bio.PDB.Residue import Residue
 from Bio.PDB.SASA import ShrakeRupley
+from Bio.PDB.Structure import Structure
 
 DATADIR = pathlib.Path(__file__).parent / "PDB"
 
@@ -103,6 +110,55 @@ class TestShrakeRupley(unittest.TestCase):
         for c in m.get_chains():
             atom_sum = sum(a.sasa for a in c.get_atoms())
             self.assertAlmostEqual(atom_sum, c.sasa, places=2)
+
+    def test_aggregate_after_reparenting(self):
+        """Aggregate the correct atoms even when cached atom IDs are stale."""
+        for reparent in (False, True):
+            with self.subTest(reparent=reparent):
+                structure = Structure("S")
+                model = Model(0)
+                structure.add(model)
+                chain_a, chain_b = Chain("A"), Chain("B")
+                model.add(chain_a)
+                model.add(chain_b)
+                residue_id = (" ", 1, " ")
+                residue_b = Residue(residue_id, "ALA", "")
+                if reparent:
+                    chain_a.add(residue_b)
+                residue_b.add(
+                    Atom("CA", np.array([50.0, 0, 0]), 0, 1, " ", " CA ", 1, "C")
+                )
+                residue_b.add(
+                    Atom("CB", np.array([51.5, 0, 0]), 0, 1, " ", " CB ", 2, "C")
+                )
+                if reparent:
+                    chain_a.detach_child(residue_id)
+                chain_b.add(residue_b)
+
+                residue_a = Residue(residue_id, "ALA", "")
+                if reparent:
+                    chain_a.add(residue_a)
+                residue_a.add(
+                    Atom("CA", np.array([0.0, 0, 0]), 0, 1, " ", " CA ", 3, "C")
+                )
+                if not reparent:
+                    chain_a.add(residue_a)
+
+                sasa = ShrakeRupley()
+                for level, entities in (
+                    ("R", (residue_a, residue_b)),
+                    ("C", (chain_a, chain_b)),
+                    ("M", (model,)),
+                    ("S", (structure,)),
+                ):
+                    with self.subTest(level=level):
+                        sasa.compute(structure, level=level)
+                        # The isolated CA has greater accessibility than the buried CA.
+                        self.assertGreater(residue_a["CA"].sasa, residue_b["CA"].sasa)
+                        for entity in entities:
+                            self.assertAlmostEqual(
+                                entity.sasa, sum(a.sasa for a in entity.get_atoms())
+                            )
 
     # Exceptions
     def test_fail_probe_radius(self):
